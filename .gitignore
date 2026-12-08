@@ -1,0 +1,5 @@
+out/
+*.log
+dump_*.txt
+*.tsv
+.vs/
