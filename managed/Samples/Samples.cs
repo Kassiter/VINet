@@ -40,7 +40,6 @@ namespace VINet
     /// player's). F10: delete the peds made so far.</summary>
     public sealed class SpawnTest : Script
     {
-        const int VK_F9 = 0x78, VK_F10 = 0x79, VK_F11 = 0x7A;
         // Visibility experiments (F11 cycles): the spawn flag the game sets around creation, and the
         // descriptor bytes the game's async path sets that the sync path doesn't.
         // Experiment 0 (default) is the async request: the game streams the ped's assets and creates it
@@ -111,11 +110,12 @@ namespace VINet
 
         public override void OnTick()
         {
-            if (Keys.JustPressed(VK_F9) || (Environment.GetEnvironmentVariable("VINET_TEST_RECRUIT") == "1" && Engine.Ticks == 15)) Spawn();
+            if ((Environment.GetEnvironmentVariable("VINET_TEST_RECRUIT") == "1" && Engine.Ticks == 15)) Spawn();
+            if (Keys.JustPressed(0x78)) Spawn();                 // F9
+            if (Keys.JustPressed(0x79)) DeleteAll();             // F10
+            if (Keys.JustPressed(0x7A)) ChangeExperiment(1);     // F11
             if (_busy) TrySpawn();
             if (_request >= 0) PollRequest();
-            if (Keys.JustPressed(VK_F11)) ChangeExperiment(1);
-            if (Keys.JustPressed(VK_F10)) DeleteAll();
         }
 
         public override void OnUnload()
@@ -134,14 +134,17 @@ namespace VINet
         }
         public void DeleteAll()
         {
-            Log.Write("delete spawned: " + _made.Count);
-            foreach (var p in _made) p.Delete();
+            Log.Write("--- delete spawned: " + _made.Count);
+            int gone = 0;
+            foreach (var p in _made) if (p.Delete()) gone++;
+            Log.Write(string.Format("deleted {0} of {1} spawned ped(s)", gone, _made.Count));
+            UI.SetStatus("deleted", gone + " of " + _made.Count);
             _made.Clear();
         }
 
         public void Spawn()
         {
-            Log.Write("--- spawn (F9)");
+            Log.Write("--- spawn");
             Ped me = Game.PlayerPed;
             if (me.IsNull) { Log.Write("no player ped"); return; }
             Ped near = World.GetClosestPed(me.Position, 20f);
@@ -214,8 +217,17 @@ namespace VINet
             _request = -1;
             var ped = new Ped(new Entity(h[0], h[1]));
             // The request puts the ped at the reference entity (the player), not at our transform.
-            Native.Invoke(N.SET_ENTITY_COORDS, ped.Handle, _requestPos, 0.0f, false, false, 0.0f);
-            Native.Invoke(N.SET_ENTITY_HEADING, ped.Handle, _requestHeading);
+            Log.Write(string.Format("[async] script-owned: belongs to this script {0}, mission entity {1}",
+                Native.Invoke(N.DOES_ENTITY_BELONG_TO_THIS_SCRIPT, ped.Handle).Bool, Native.Invoke(N.IS_ENTITY_A_MISSION_ENTITY, ped.Handle).Bool));
+            if (!Native.Invoke(N.DOES_ENTITY_BELONG_TO_THIS_SCRIPT, ped.Handle).Bool) EntityDeleter.Claim(ped);
+            // Heading natives take radians in this game (PlaceAt converts from degrees).
+            ped.PlaceAt(_requestPos, _requestHeading);
+            {
+                Vector3 f = ped.ForwardVector, pf = Game.PlayerPed.ForwardVector;
+                float want = _requestHeading * 0.0174532925f;
+                Log.Write(string.Format("[async] placed at {0} (wanted {1}), heading {2:F1} (wanted {3:F1}), facing ({4:F2}, {5:F2}) wanted ({6:F2}, {7:F2}), player facing ({8:F2}, {9:F2})",
+                    ped.Position, _requestPos, ped.Heading, GameEntity.NormalizeRadians(want) * 57.2957795f, f.X, f.Y, -(float)Math.Sin(want), (float)Math.Cos(want), pf.X, pf.Y));
+            }
             // The game hides a ped created in the camera's view (no pop-in) until the camera looks
             // away: bit 0x40 of entity record +0x19. Clear it so the ped shows where we put it.
             ulong rec = Mem.EntityPtr(ped.Handle);
@@ -234,41 +246,55 @@ namespace VINet
 
     public sealed class RecruitTest : Script
     {
-        const int VK_F7 = 0x76, VK_F8 = 0x77;
+
         readonly List<Ped> _recruits = new List<Ped>();
+        /// <summary>The most recent recruit, or null.</summary>
+        public Ped Last { get { return _recruits.Count == 0 ? null : _recruits[_recruits.Count - 1]; } }
         readonly bool _auto = Environment.GetEnvironmentVariable("VINET_TEST_RECRUIT") == "1";
 
         public override void OnTick()
         {
-            bool recruit = Keys.JustPressed(VK_F7) || (_auto && Engine.Ticks == 5);
-            bool release = Keys.JustPressed(VK_F8) || (_auto && Engine.Ticks == 10);
+            bool recruit = (_auto && Engine.Ticks == 5) || Keys.JustPressed(0x76);    // F7
+            bool release = (_auto && Engine.Ticks == 10) || Keys.JustPressed(0x77);   // F8
             if (recruit) Recruit();
             if (release) ReleaseAll();
         }
 
         public void Recruit()
         {
-            Log.Write("--- recruit (F7)");
+            Log.Write("--- recruit");
             Ped me = Game.PlayerPed;
             if (me.IsNull) { Log.Write("no player ped"); return; }
             Vector3 at = me.Position;
-            Ped ped = World.GetClosestPed(at, 10f);
-            if (ped == null) { Log.Write("no ped within 10 m"); return; }
+            Ped ped = World.FocusedPed(); string how = "focused";
+            if (ped == null) { ped = World.GetClosestPed(at, 10f); how = "closest"; }
+            Log.Write(ped == null ? "no focused ped, and none within 10 m (the closest-ped search skips people in scenarios: look at the person first)" : "target: " + how + " ped " + ped);
+            if (ped == null) { UI.Notify("look at a person first"); return; }
             if (ped.Handle.Equals(me.Handle) || ped.IsPlayer) { Log.Write("closest ped is the player"); return; }
             if (_recruits.Exists(r => r.Handle.Equals(ped.Handle))) { Log.Write("already a recruit"); return; }
             Log.Write(string.Format("ped {0} at {1} ({2:F1} m), human {3}, dead {4}, model {5:X8}",
                 ped, ped.Position, ped.Position.DistanceTo(at), ped.IsHuman, ped.IsDead, ped.Model));
 
             ped.MarkAsMission();
-            uint myGroup = me.RelationshipGroup;
+            // Follower setup: rel_player_ally (companion with the
+            // player, hate with rel_player_enemy), the player's group + 0x851C5AEB9521BC54, no task
+            // of ours and events not blocked, so the game's group AI follows, drives and fights.
+            uint myGroup = me.RelationshipGroup, ally = Joaat.Of("rel_player_ally");
             Log.Write(string.Format("player relationship group {0:X8}, ped's {1:X8}", myGroup, ped.RelationshipGroup));
-            ped.RelationshipGroup = myGroup;
-            ped.BlockPermanentEvents = true;
-            int group = me.GroupIndex;
-            Log.Write("player group index " + group);
-            if (group >= 0) ped.JoinGroup(group);
-            ped.Task.FollowToOffsetOf(me, new Vector3(1.5f, -1.5f, 0f), 2.0f, 1.0f);
-            ped.KeepTask = true;
+            World.SetRelationship(0, ally, myGroup);
+            World.SetRelationship(5, ally, Joaat.Of("rel_player_enemy"));
+            ped.RelationshipGroup = ally;
+            ped.Task.ClearAll();
+            ped.KeepTask = false;
+            ped.BlockPermanentEvents = false;
+            Entity group = me.Group;
+            Log.Write("player group " + group + ", exists " + Native.Invoke(N.DOES_GROUP_EXIST, group).Bool);
+            if (!group.IsNull) {
+                ped.LeaveGroup();
+                ped.JoinGroup(group);
+                Native.Invoke(N.GROUP_AFTER_JOIN_851C, group);
+                Log.Write("in player group: " + ped.IsInGroup(group));
+            }
             _recruits.Add(ped);
             Log.Write(string.Format("recruited {0}; now {1} recruit(s), ped's group {2:X8}", ped, _recruits.Count, ped.RelationshipGroup));
         }
@@ -278,7 +304,7 @@ namespace VINet
 
         public void ReleaseAll()
         {
-            Log.Write("--- release (F8): " + _recruits.Count + " recruit(s)");
+            Log.Write("--- release: " + _recruits.Count + " recruit(s)");
             foreach (var ped in _recruits) {
                 ped.Task.ClearAll();
                 ped.LeaveGroup();

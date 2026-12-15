@@ -1,7 +1,8 @@
 @echo off
 rem VINet build: native host VINet.asi (MSVC, static CRT like ScriptHookVI's mods) and managed
 rem VINet.dll (.NET Framework 4.8).
-rem   build.bat           build into outrem   build.bat test      build, then build and run the offline test (no game needed)
+rem   build.bat           build into out
+rem   build.bat test      build, then build and run the offline test (no game needed)
 rem   build.bat install   build, then copy into %VINET_MODDIR% (the game's mods\VINet folder)
 rem SHVI_DIR: a built ScriptHookVI checkout (needs sdk\main.h and out\ScriptHookVI.lib). Default: ..\ScriptHookVI
 setlocal
@@ -24,7 +25,11 @@ cl %CF% /LD /I"%SHVI%\sdk" native\VINet.cpp /Feout\VINet.asi /link /nologo /Brep
 set "CSC=%VSDIR%\MSBuild\Current\Bin\Roslyn\csc.exe"
 if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 "%CSC%" /nologo /target:library /platform:x64 /optimize+ /langversion:7.3 /deterministic /out:out\VINet.Host.dll host\*.cs || exit /b 1
-"%CSC%" /nologo /target:library /platform:x64 /optimize+ /debug:pdbonly /langversion:7.3 /reference:out\VINet.Host.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:out\VINet.dll managed\*.cs managed\Samples\*.cs || exit /b 1
+"%CSC%" /nologo /target:library /platform:x64 /optimize+ /debug:pdbonly /langversion:7.3 /reference:out\VINet.Host.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:out\VINet.Api.dll managed\*.cs managed\Samples\*.cs || exit /b 1
+rem The assembly is named VINet.Api (script DLLs reference that name; see ScriptLoader in
+rem managed\VINet.cs); the host loads it from the file VINet.dll.
+copy /y out\VINet.Api.dll out\VINet.dll >nul || exit /b 1
+copy /y out\VINet.Api.pdb out\VINet.pdb >nul || exit /b 1
 
 if "%~1"=="install" goto :install
 if not "%~1"=="test" goto :done

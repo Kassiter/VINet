@@ -230,7 +230,7 @@ static int SpawnPedNow(void* arg)
 struct Closure { void* ctx; void* invoke; void* copy; void* destroy; };
 struct alignas(16) DoneCtx { UINT8 raw[0x20]; };                              // copied inline by 0x145f18a20 (28 bytes)
 struct alignas(16) WantedCtx { UINT8 raw[0x20]; };                            // copied inline by 0x141b7b630 (24 bytes)
-struct AsyncResult { volatile LONG id; void* volatile ped; volatile LONG state; };   // state 1 done, 2 failed
+struct AsyncResult { volatile LONG id; void* volatile ped; volatile LONG state; LONG registered; };   // state 1 done, 2 failed
 static AsyncResult g_async[32];
 static volatile LONG g_asyncNext, g_asyncDone, g_asyncFail;
 
@@ -242,7 +242,7 @@ static AsyncResult* AsyncSlot(int id)
 static void AsyncRecord(int id, void* ped, LONG state)
 {
     AsyncResult& r = g_async[InterlockedIncrement(&g_asyncNext) & 31];
-    r.state = 0; r.id = id; r.ped = ped; r.state = state;
+    r.state = 0; r.id = id; r.ped = ped; r.registered = 0; r.state = state;
 }
 static void PedDone(void*, int id, void* ped) { InterlockedIncrement(&g_asyncDone); AsyncRecord(id, ped, 1); }
 static void PedFail(void*, int id) { InterlockedIncrement(&g_asyncFail); AsyncRecord(id, nullptr, 2); }
@@ -328,6 +328,11 @@ EXPORT int vnSpawnPedAsync(UINT64 model, float x, float y, float z, float headin
     return r;
 }
 
+// OFF by default (2026-12-08): registering our async peds with the script handler (0x140cb5900) was
+// followed by a hang and a crash once those peds were deleted; see docs/ped-spawning.md.
+static volatile LONG g_registerOnSpawn = 0;
+EXPORT void vnSetRegisterOnSpawn(int on) { g_registerOnSpawn = on ? 1 : 0; }
+
 struct PollJob { int id; UINT64 handle[2]; };
 static int PollNow(void* arg)
 {
@@ -338,6 +343,18 @@ static int PollNow(void* arg)
     UINT8* base = GameBase();
     if (!base) return -100;
     ((void (*)(void*, UINT64*, int))(base + 0x02a6520))(r->ped, p->handle, 2);
+    // Give the ped a script component owned by the current script thread, as the game's synchronous
+    // create path (0x144c0cdc7) and SET_ENTITY_AS_MISSION_ENTITY (0x141852cc9: (e, 0, 0, 0, 0, 0)) do.
+    // Without it DELETE_ENTITY can't delete the ped (no component -> it only clears the handle).
+    if (!r->registered && g_registerOnSpawn) {
+        auto lockEnter = (void (*)(void*))(base + 0x0004b40);
+        auto lockLeave = (void (*)(void*))(base + 0x4d9dab0);
+        auto registerEntity = (void (*)(void*, int, UINT32, UINT64, UINT64, UINT8))(base + 0x0cb5900);
+        lockEnter(base + 0xaad44e0);
+        __try { registerEntity(r->ped, 0, 0, 0, 0, 0); }
+        __finally { lockLeave(base + 0xaad44e0); }
+        r->registered = 1;
+    }
     return 1;
 }
 /// 1 = created (handle in out), 0 = pending, -3 = failed. Also reports callback counts (debug).

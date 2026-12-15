@@ -48,8 +48,8 @@ EXPORT UINT64* nativeCall()
     case 0x566D8862467FF9E2ull: g_ret[0] = 1; break;                                            // IS_PED_HUMAN
     case 0x9D26A0FB82422FB7ull: g_ret[0] = IsEnt(0, PLAYER, PLAYER_HI) ? 0x6F0783F5 : 0x11111111; break;
     case 0x4B18598A0E9D1ECCull: g_ret[0] = 3; break;                                            // GET_PED_GROUP_INDEX
-    case 0x7D62226D37F58B53ull: if (g_argc != 3 || g_args[2] != 0x6F0783F5) Bad("SET_PED_RELATIONSHIP_GROUP_HASH"); break;
-    case 0x9A24CE4A60CB7F01ull: if (g_argc != 4 || g_args[2] != 3) Bad("SET_PED_AS_GROUP_MEMBER"); break;
+    case 0x7D62226D37F58B53ull: if (g_argc != 3 || g_args[2] != 0xA448EF1C) Bad("SET_PED_RELATIONSHIP_GROUP_HASH"); break;   // rel_player_ally
+    case 0x9A24CE4A60CB7F01ull: ++g_follows; if (g_argc != 4 || !IsEnt(0, NPC, NPC_HI) || g_args[2] != 3) Bad("SET_PED_AS_GROUP_MEMBER"); break;
     case 0xCA847381CFB51BD1ull: {                                                                // TASK_FOLLOW_TO_OFFSET_OF_ENTITY
         ++g_follows;
         if (g_argc != 15 || !IsEnt(0, NPC, NPC_HI) || !IsEnt(2, PLAYER, PLAYER_HI)) Bad("TASK_FOLLOW_TO_OFFSET_OF_ENTITY");

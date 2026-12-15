@@ -35,6 +35,30 @@ namespace VINet
             } finally { Marshal.FreeHGlobal(buf); }
         }
 
+        /// <summary>Copies game memory with ReadProcessMemory: a page freed by another thread mid-copy
+        /// fails the call instead of raising an access violation. Use this off the game thread.</summary>
+        public static byte[] ReadSafe(ulong addr, int len)
+        {
+            if (addr < 0x10000 || addr > 0x7FFFFFFFFFFF || len <= 0) return null;
+            var b = new byte[len];
+            IntPtr got;
+            if (!ReadProcessMemory(GetCurrentProcess(), (IntPtr)(long)addr, b, (IntPtr)len, out got) || got.ToInt64() != len) return null;
+            return b;
+        }
+        [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr process, IntPtr addr, [Out] byte[] buf, IntPtr len, out IntPtr read);
+
+        /// <summary>VirtualQuery on one address: the region it's in and its state/protection/type.</summary>
+        public static bool Query(ulong addr, out ulong start, out ulong size, out uint state, out uint protect, out uint type)
+        {
+            MEMORY_BASIC_INFORMATION mbi;
+            start = size = 0; state = protect = type = 0;
+            if (VirtualQuery((IntPtr)(long)addr, out mbi, (IntPtr)Marshal.SizeOf(typeof(MEMORY_BASIC_INFORMATION))) == IntPtr.Zero) return false;
+            start = (ulong)mbi.BaseAddress.ToInt64(); size = (ulong)mbi.RegionSize.ToInt64();
+            state = mbi.State; protect = mbi.Protect; type = mbi.Type;
+            return true;
+        }
+
         public static bool Readable(ulong addr, int len)
         {
             if (addr < 0x10000 || addr > 0x7FFFFFFFFFFF) return false;

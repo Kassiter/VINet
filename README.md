@@ -21,14 +21,20 @@ What works in game:
 - .NET Framework 4.8 starts inside the game and runs C# scripts every tick.
 - **Hot reload**: rebuild `VINet.dll` while the game runs and the scripts reload (or press **Insert**).
   Scripts get `OnUnload` to clean up first.
-- **Native calls** with typed argument layouts (`managed/Natives.cs`): about 50 natives, each marked
+- **Native calls** with typed argument layouts (`managed/Natives.cs`): about 110 natives, each marked
   *Confirmed* (called in game), *Observed* (hash in the game's table, layout read from the handler) or *Guess*.
   At start-up VINet logs any hash the game doesn't have.
 - A small SHVDN-style API: `Game.PlayerPed`, `Ped`, `GameEntity`, `World.GetClosestPed`,
-  `World.GetClosestVehicle`, ped tasks, relationship groups, model loading.
+  `World.GetClosestVehicle`, ped tasks, relationship groups, groups, combat settings, model loading.
+- **Coroutines**: write a scene as an iterator that yields what it waits for (`StartCoroutine`, `Wait.Ms`).
+- **Async ped spawn as one call**: `World.RequestPed` loads the model, spawns, places and shows the ped.
+- **Entity data**: key/value pairs on an entity handle, dropped when the entity goes away.
+- **Weapons**: give a weapon to a ped and put it in hand (`WeaponGiver`).
+- **Context prompt**: extra actions shown next to the game's own ped interaction prompt.
+- **Script DLLs**: any `.dll` in `mods\VINet\scripts\` that references `VINet.Api` is loaded, and reloads with VINet.
 - **Ped spawning.** GTA VI has no synchronous `CREATE_PED`; VINet calls the game's own ped request with its own
   callbacks (see [docs/ped-spawning.md](docs/ped-spawning.md)). Spawned peds are visible and act normally.
-- An **overlay** (notifications, status panel, F6 dev menu) drawn in a click-through window over the game.
+- An **overlay** (notifications, status panel) drawn in a click-through window over the game.
 - An **offline test**: a fake ScriptHookVI drives VINet without the game (`build.bat test`).
 
 Known gaps:
@@ -36,8 +42,8 @@ Known gaps:
 - Only one game build. Ped spawning and the memory helpers use addresses for build 930.048.020; VINet checks
   the code bytes at every address first and refuses (instead of crashing) on any other build.
 - The API is tiny next to SHVDN's. Most natives have no layout yet.
-- Scripts are listed in code (`Runtime.Start` in `managed/VINet.cs`); there is no `scripts\` folder loader yet.
-- Deleting spawned peds doesn't remove them yet; `GET_ENTITY_HEADING` doesn't match where a ped faces.
+- Deleting peds made by the async spawn is limited: `EntityDeleter` only uses the safe path by default
+  (the direct game calls crashed in tests), so such peds are handed back to the game instead.
 - No releases yet: build from source.
 
 ## Requirements
@@ -77,7 +83,7 @@ Or let the build do it: `set VINET_MODDIR=<game>\mods\VINet` then `build.bat ins
 only `VINet.dll`/`VINet.pdb` are replaced (they reload); a changed `VINet.asi` or `VINet.Host.dll` needs the
 game closed.
 
-In game, a notification *"VINet scripts loaded - F6 menu"* appears once you are in the world. VINet logs to
+In game, a notification *"VINet scripts loaded"* appears once you are in the world. VINet logs to
 `mods\VINet\VINet.log` and to ScriptHookVI's log.
 
 ## Writing a script
@@ -101,7 +107,8 @@ public sealed class Hello : Script
 ```
 
 Put the file in `managed\` (or `managed\Samples\`), add it in `Runtime.Start`, and run `build.bat install`.
-`managed/Samples/Samples.cs` has worked examples (position logger, ped spawn test, follower test).
+`managed/Samples/Samples.cs` has worked examples (position logger, ped spawn test on F9/F10/F11, follower
+test on F7/F8).
 
 Calling a native that has no wrapper yet:
 
@@ -143,6 +150,8 @@ sources, and test in game before marking a native Confirmed.
 - [ScriptHookVI](https://github.com/nanoeray/ScriptHookVI) (MIT) by nanoeray and contributors: the script hook
   VINet is built on, and the model for its overlay and vehicle-spawn approach.
 - [ScriptHookVDotNet](https://github.com/scripthookvdotnet/scripthookvdotnet): the idea and the API shape.
+- The modpapi NativeDB (CC BY 4.0): names for many of the natives in `managed/Natives.cs`; every hash is
+  checked against the game's own table and layouts are read from the game's handlers.
 - [larp](https://github.com/gamingwithhomie/larp) / [VIctory](https://github.com/Marvisak/VIctory): the runtime
   VINet is tested on.
 

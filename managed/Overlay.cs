@@ -1,9 +1,8 @@
-// On-screen UI for VINet: a notification feed, a status panel and a keyboard dev menu, drawn in a
+// On-screen UI for VINet: a notification feed and a status panel, drawn in a
 // click-through, always-on-top window over the game (the same technique as ScriptHookVI's trainer).
 // It lives in VINet.dll, so it hot-reloads with the scripts.
 //
-// Threads: the window has its own UI thread and only draws. Input is read on the script tick
-// (UI.Tick), where menu actions run, because natives may only be called there.
+// Threads: the window has its own UI thread and only draws; scripts post to it from the script tick.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -14,33 +13,17 @@ using System.Windows.Forms;
 
 namespace VINet
 {
-    public sealed class MenuItem
-    {
-        public string Label;
-        public Action OnSelect;                   // Enter
-        public Action<int> OnChange;              // Left / Right (-1 / +1)
-        public Func<string> Value;                // shown on the right
-        public string Key;                        // hotkey hint, shown dim
-    }
-
     public static class UI
     {
-        const int VK_F6 = 0x75, VK_UP = 0x26, VK_DOWN = 0x28, VK_LEFT = 0x25, VK_RIGHT = 0x27, VK_RETURN = 0x0D, VK_BACK = 0x08;
-
         sealed class Note { public string Text; public long At; public Color Color; }
 
         static readonly object _lock = new object();
         static readonly List<Note> _feed = new List<Note>();
         static readonly SortedDictionary<string, string> _status = new SortedDictionary<string, string>();
-        public static readonly List<MenuItem> Menu = new List<MenuItem>();
-        static volatile bool _menuOpen;
-        public static bool MenuOpen { get { return _menuOpen; } }
-        static volatile int _sel;
         static Overlay _form;
+        static Form _promptForm;
         static Thread _thread;
         static readonly Stopwatch _clock = Stopwatch.StartNew();
-
-        public static string Title = "VINet";
 
         /// <summary>A line in the feed (top left), shown for a few seconds.</summary>
         public static void Notify(string text) { Notify(text, Color.FromArgb(230, 232, 236)); }
@@ -63,6 +46,8 @@ namespace VINet
             _thread = new Thread(() => {
                 try {
                     _form = new Overlay();
+                    _promptForm = new ContextPrompt.PromptWindow();
+                    _promptForm.Show();
                     Application.Run(_form);
                 } catch (Exception e) { Log.Write("UI thread failed: " + e.Message); }
             });
@@ -75,29 +60,10 @@ namespace VINet
         {
             var f = _form;
             if (f != null) {
-                try { f.BeginInvoke(new Action(() => { f.Close(); Application.ExitThread(); })); } catch { }
+                var pf = _promptForm;
+                try { f.BeginInvoke(new Action(() => { if (pf != null) pf.Close(); f.Close(); Application.ExitThread(); })); } catch { }
             }
             if (_thread != null) _thread.Join(1000);
-        }
-
-        /// <summary>Menu input; called every script tick.</summary>
-        internal static void Tick()
-        {
-            if (VINet.Keys.JustPressed(VK_F6)) { _menuOpen = !_menuOpen; return; }
-            if (!_menuOpen || Menu.Count == 0) return;
-            if (VINet.Keys.JustPressed(VK_UP)) _sel = (_sel + Menu.Count - 1) % Menu.Count;
-            if (VINet.Keys.JustPressed(VK_DOWN)) _sel = (_sel + 1) % Menu.Count;
-            if (VINet.Keys.JustPressed(VK_BACK)) { _menuOpen = false; return; }
-            MenuItem it = Menu[Math.Min(_sel, Menu.Count - 1)];
-            if (VINet.Keys.JustPressed(VK_LEFT) && it.OnChange != null) Run(it, () => it.OnChange(-1));
-            if (VINet.Keys.JustPressed(VK_RIGHT) && it.OnChange != null) Run(it, () => it.OnChange(1));
-            if (VINet.Keys.JustPressed(VK_RETURN) && it.OnSelect != null) Run(it, it.OnSelect);
-        }
-
-        static void Run(MenuItem it, Action a)
-        {
-            try { a(); }
-            catch (Exception e) { Log.Write(it.Label + " threw: " + e.Message); Notify(it.Label + " failed: " + e.Message, Color.FromArgb(255, 110, 100)); }
         }
 
         // ---- drawing (UI thread)
@@ -164,7 +130,7 @@ namespace VINet
                 int rows = VisibleNotes().Count;
                 int status; lock (_lock) status = _status.Count;
                 int h = 0;
-                if (_menuOpen) h += ROW + UI.Menu.Count * ROW + (status > 0 ? ROW / 2 + status * 18 : 0) + PAD;
+                if (status > 0) h += status * 18 + PAD;
                 if (rows > 0) h += rows * 20 + PAD;
                 return h;
             }
@@ -174,24 +140,10 @@ namespace VINet
                 Graphics g = e.Graphics;
                 g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
                 int y = 0;
-                if (_menuOpen) {
-                    using (var b = new SolidBrush(Color.FromArgb(32, 35, 41))) g.FillRectangle(b, 0, 0, W, ROW);
-                    DrawT(g, Title + "  ·  F6 close, arrows, Enter", _bold, _acc, PAD, y, W - 2 * PAD); y += ROW;
-                    for (int i = 0; i < UI.Menu.Count; i++) {
-                        var it = UI.Menu[i];
-                        bool sel = i == _sel;
-                        if (sel) using (var b = new SolidBrush(_acc)) g.FillRectangle(b, 0, y, W, ROW);
-                        Color c = sel ? Color.FromArgb(26, 19, 5) : _text;
-                        DrawT(g, it.Label + (it.Key != null ? "  (" + it.Key + ")" : ""), _font, c, PAD, y, W - 2 * PAD);
-                        string v = null; try { v = it.Value != null ? it.Value() : null; } catch { }
-                        if (v != null) DrawTRight(g, (it.OnChange != null ? "< " + v + " >" : v), _font, c, PAD, y, W - 2 * PAD);
-                        y += ROW;
-                    }
-                    KeyValuePair<string, string>[] st; lock (_lock) { st = new KeyValuePair<string, string>[_status.Count]; _status.CopyTo(st, 0); }
-                    if (st.Length > 0) {
-                        y += ROW / 2;
-                        foreach (var kv in st) { DrawT(g, kv.Key, _small, _dim, PAD, y, 140); DrawT(g, kv.Value, _small, _text, PAD + 140, y, W - 2 * PAD - 140); y += 18; }
-                    }
+                KeyValuePair<string, string>[] st; lock (_lock) { st = new KeyValuePair<string, string>[_status.Count]; _status.CopyTo(st, 0); }
+                if (st.Length > 0) {
+                    using (var b = new SolidBrush(Color.FromArgb(200, 32, 35, 41))) g.FillRectangle(b, 0, 0, W, st.Length * 18 + PAD / 2);
+                    foreach (var kv in st) { DrawT(g, kv.Key, _small, _dim, PAD, y, 140); DrawT(g, kv.Value, _small, _text, PAD + 140, y, W - 2 * PAD - 140); y += 18; }
                     y += PAD;
                 }
                 foreach (var n in VisibleNotes()) { DrawT(g, n.Text, _small, n.Color, PAD, y, W - 2 * PAD); y += 20; }
